@@ -1,0 +1,73 @@
+name: Build Windows
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-2022
+    steps:
+      - name: Récupérer le projet
+        uses: actions/checkout@v4
+
+      - name: Installer Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Configurer Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.10.2
+
+      - name: Télécharger libmpv (moteur audio/vidéo)
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $headers = @{ Authorization = "Bearer $env:GH_TOKEN"; "User-Agent" = "build" }
+          $rel = Invoke-RestMethod -Headers $headers https://api.github.com/repos/shinchiro/mpv-winbuild-cmake/releases/latest
+          $asset = $rel.assets | Where-Object { $_.name -match '^mpv-dev-x86_64-\d{8}-git-.*\.7z$' } | Select-Object -First 1
+          if (-not $asset) { throw "Archive mpv-dev introuvable" }
+          Write-Host "Téléchargement de $($asset.name)"
+          Invoke-WebRequest $asset.browser_download_url -OutFile mpv-dev.7z
+          7z x mpv-dev.7z -ompv-dev -y | Out-Null
+          $dll = Get-ChildItem mpv-dev -Recurse -Filter "libmpv-2.dll" | Select-Object -First 1
+          if (-not $dll) { $dll = Get-ChildItem mpv-dev -Recurse -Filter "*mpv*.dll" | Select-Object -First 1 }
+          if (-not $dll) { throw "libmpv-2.dll introuvable dans l'archive" }
+          New-Item -ItemType Directory -Force resources/windows | Out-Null
+          Copy-Item $dll.FullName resources/windows/libmpv-2.dll
+          Get-ChildItem resources/windows
+
+      - name: Compiler (version portable)
+        run: gradle createDistributable --no-daemon --stacktrace
+
+      - name: Créer l'archive portable
+        shell: pwsh
+        run: |
+          Compress-Archive -Path build/compose/binaries/main/app/LecteurAudio -DestinationPath LecteurAudio-portable.zip
+          Get-Item LecteurAudio-portable.zip
+
+      - name: Publier la version portable
+        uses: actions/upload-artifact@v4
+        with:
+          name: LecteurAudio-Windows-portable
+          path: LecteurAudio-portable.zip
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Compiler l'installateur (facultatif)
+        continue-on-error: true
+        run: gradle packageExe --no-daemon
+
+      - name: Publier l'installateur
+        uses: actions/upload-artifact@v4
+        continue-on-error: true
+        with:
+          name: LecteurAudio-Windows-installateur
+          path: build/compose/binaries/main/exe/*.exe
+          if-no-files-found: ignore
+          retention-days: 30
